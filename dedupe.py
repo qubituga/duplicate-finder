@@ -448,9 +448,12 @@ async function move(){const paths=checkedPaths();if(!paths.length){alert(t('noSe
 if(!confirm(t('confirmMove')(paths.length)))return;
 const btn=document.getElementById('moveBtn');btn.disabled=true;
 document.getElementById('status').textContent='正在移动到隔离区，大文件需要时间，请勿关闭页面和终端… Moving, please wait…';
-const r=await api('/api/move',{paths:paths});btn.disabled=false;document.getElementById('status').textContent=r.msg||r.error||'';
+const r=await api('/api/move',{paths:paths});btn.disabled=false;showStatus(r.msg||r.error||'');
 groups=r.groups||[];render();}
-async function restore(){const r=await api('/api/restore');document.getElementById('status').textContent=r.msg||r.error||'';}
+let statusTimer=null;
+function showStatus(msg){const el=document.getElementById('status');el.textContent=msg;
+clearTimeout(statusTimer);statusTimer=setTimeout(()=>{el.textContent=t('ready');},4000);}
+async function restore(){const r=await api('/api/restore');showStatus(r.msg||r.error||'');}
 applyLang();
 </script></body></html>"""
 
