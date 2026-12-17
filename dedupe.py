@@ -448,8 +448,10 @@ async function move(){const paths=checkedPaths();if(!paths.length){alert(t('noSe
 if(!confirm(t('confirmMove')(paths.length)))return;
 const btn=document.getElementById('moveBtn');btn.disabled=true;
 document.getElementById('status').textContent='正在移动到隔离区，大文件需要时间，请勿关闭页面和终端… Moving, please wait…';
-const r=await api('/api/move',{paths:paths});btn.disabled=false;showStatus(r.msg||r.error||'');
-groups=r.groups||[];render();}
+try{const r=await api('/api/move',{paths:paths});showStatus(r.msg||r.error||'');
+if(r.groups){groups=r.groups;render();}}
+catch(e){showStatus('移动请求出错，文件可能已移走——先看桌面隔离区和移动日志，别重复点移动。/ Move request failed; check the quarantine folder and log before retrying.');}
+finally{btn.disabled=false;}}
 let statusTimer=null;
 function showStatus(msg){const el=document.getElementById('status');el.textContent=msg;
 clearTimeout(statusTimer);statusTimer=setTimeout(()=>{el.textContent=t('ready');},4000);}
@@ -598,21 +600,22 @@ applyLang();
                         return
                 quarantine = default_quarantine()
                 total = sum(os.path.getsize(p) for p in paths if os.path.isfile(p))
-                # 空间预检
-                try:
-                    free = shutil.disk_usage(os.path.expanduser("~/Desktop")).free
-                    if total > free:
-                        self.send_json({"error": f"桌面所在盘空间不够：要移 {human_size(total)}，只剩 {human_size(free)}，没动任何文件。"})
-                        return
-                except OSError:
-                    pass
-                log_path, log = move_to_quarantine(paths, quarantine)
+                # 空间预检：同盘移动不占新空间，只核对跨盘复制需要的空间
+                enough, need, free = quarantine_space_check(paths, quarantine)
+                if not enough:
+                    self.send_json({"error": f"桌面所在盘空间不够：跨盘要复制 {human_size(need)}，只剩 {human_size(free)}，没动任何文件。"})
+                    return
+                log_path, log, move_errors = move_to_quarantine(paths, quarantine)
                 state["last_log"] = log_path
                 moved = {i["src"] for i in log}
                 for g in state["groups"]:
                     g["files"] = [f for f in g["files"] if f["path"] not in moved]
                 state["groups"] = [g for g in state["groups"] if len(g["files"]) > 1]
-                self.send_json({"msg": f"已移动 {len(log)} 个文件到隔离区，腾出 {human_size(total)}。隔离区：{quarantine}。确认没问题后过几天自己删隔离区。",
+                msg = (f"已移动 {len(log)} 个文件到隔离区，腾出 {human_size(total)}。"
+                       f"隔离区：{quarantine}。确认没问题后过几天自己删隔离区。")
+                if move_errors:
+                    msg += f" 有 {len(move_errors)} 个文件没移成（已跳过，记录在移动日志里）。"
+                self.send_json({"msg": msg,
                                 "groups": groups_payload(state.get("rule", "shortest"))})
             elif path == "/api/restore":
                 if state["last_log"] and os.path.isfile(state["last_log"]):
