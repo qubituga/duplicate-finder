@@ -328,6 +328,65 @@ def restore_from_log(log_path):
     return restored
 
 
+def verify_quarantine(progress=None):
+    """核对桌面隔离区每个文件在原盘/桌面是否还有一模一样的原件（SHA-256），
+    并统计隔离区内部重复。返回 (总文件数, 有原件数, 找不到原件列表, 内部重复组数)。"""
+    import collections
+    desktop = os.path.expanduser("~/Desktop")
+    qroots = [os.path.join(desktop, d) for d in os.listdir(desktop)
+              if d.startswith("重复文件隔离区") and os.path.isdir(os.path.join(desktop, d))]
+    qfiles = []
+    for qr in qroots:
+        for root, dirs, files in os.walk(qr):
+            for fn in files:
+                if fn not in ("_移动日志_move_log.json", ".DS_Store"):
+                    qfiles.append(os.path.join(root, fn))
+    if not qfiles:
+        return 0, 0, [], 0
+    # 原件搜索范围：桌面（除隔离区）+ 所有外置卷
+    search_roots = [desktop]
+    if os.path.isdir("/Volumes"):
+        for v in os.listdir("/Volumes"):
+            vp = os.path.join("/Volumes", v)
+            if os.path.isdir(vp) and not os.path.islink(vp):
+                search_roots.append(vp)
+    by_size = collections.defaultdict(list)
+    for vol in search_roots:
+        for root, dirs, files in os.walk(vol):
+            dirs[:] = [d for d in dirs if not d.startswith(".")
+                       and os.path.join(root, d) not in qroots]
+            for fn in files:
+                p = os.path.join(root, fn)
+                try:
+                    by_size[os.path.getsize(p)].append(p)
+                except OSError:
+                    pass
+    matched, unmatched = 0, []
+    hash_cache, qhash = {}, collections.defaultdict(list)
+    for i, q in enumerate(qfiles):
+        size = os.path.getsize(q)
+        qh = full_hash(q)
+        qhash[(size, qh)].append(q)
+        found = False
+        for c in by_size.get(size, []):
+            if c not in hash_cache:
+                try:
+                    hash_cache[c] = full_hash(c)
+                except OSError:
+                    hash_cache[c] = None
+            if hash_cache[c] == qh:
+                found = True
+                break
+        if found:
+            matched += 1
+        else:
+            unmatched.append(q)
+        if progress and (i + 1) % 200 == 0:
+            progress(f"正在核对隔离区与原盘… {i+1}/{len(qfiles)} / Verifying {i+1}/{len(qfiles)}")
+    internal_dups = sum(1 for v in qhash.values() if len(v) > 1)
+    return len(qfiles), matched, unmatched, internal_dups
+
+
 def export_report(groups, out_path, rule="shortest"):
     with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
@@ -350,7 +409,7 @@ def run_gui(open_browser=True):
     from urllib.parse import urlparse
 
     state = {"groups": [], "cancel": threading.Event(), "scanning": False,
-             "progress": "", "error": "", "last_log": None, "done_msg": ""}
+             "progress": "", "error": "", "last_log": None, "done_msg": "", "verifying": False, "verify_msg": ""}
 
     PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <title>重复文件整理工具 / Duplicate Finder</title>
@@ -391,6 +450,7 @@ select,input[type=number]{font-size:15px;padding:5px}
  <button onclick="autoSelect()" id="autoBtn">自动勾选多余副本</button>
  <button onclick="move()" id="moveBtn">把勾选的移到隔离区</button>
  <button onclick="restore()" id="restoreBtn">还原上次移动</button>
+ <button onclick="verify()" id="verifyBtn">核对隔离区与原盘</button>
  <a href="/api/report.csv"><button id="exportBtn">导出报告</button></a>
 </div>
 <div id="status">就绪。先添加文件夹或硬盘，再点开始扫描。扫描只读，不会动你的文件。</div>
@@ -398,14 +458,14 @@ select,input[type=number]{font-size:15px;padding:5px}
 <script>
 let lang='zh', folders=[], groups=[];
 const S={zh:{title:'重复文件整理工具',add:'添加文件夹/硬盘',min:'最小文件 (MB):',keep:'保留规则:',
-scan:'开始扫描',cancel:'取消',auto:'自动勾选多余副本',move:'把勾选的移到隔离区',restore:'还原上次移动',
+scan:'开始扫描',cancel:'取消',auto:'自动勾选多余副本',move:'把勾选的移到隔离区',restore:'还原上次移动',verify:'核对隔离区与原盘',
 exp:'导出报告',ready:'就绪。先添加文件夹或硬盘，再点开始扫描。扫描只读，不会动你的文件。',
 group:(i,s,n)=>`第 ${i} 组 · 每个 ${s} · 共 ${n} 份`,keepTag:'保留',dupTag:'副本',
 confirmMove:n=>`将把 ${n} 个文件移到桌面隔离区（不删除，可还原），确定吗？`,noSel:'还没有勾选任何文件。',
 noFolder:'请先添加至少一个文件夹或硬盘。',reveal:'打开位置',openFile:'打开文件'},
 en:{title:'Duplicate File Finder',add:'Add Folder / Drive',min:'Min file size (MB):',keep:'Keep rule:',
 scan:'Start Scan',cancel:'Cancel',auto:'Auto-select extra copies',move:'Move checked to quarantine',
-restore:'Undo last move',exp:'Export report',ready:'Ready. Add a folder or drive, then start the scan. Scanning is read-only.',
+restore:'Undo last move',verify:'Verify quarantine vs originals',exp:'Export report',ready:'Ready. Add a folder or drive, then start the scan. Scanning is read-only.',
 group:(i,s,n)=>`Group ${i} · ${s} each · ${n} copies`,keepTag:'KEEP',dupTag:'copy',
 confirmMove:n=>`Move ${n} files to quarantine on Desktop (not deleted, can be restored)?`,noSel:'Nothing is checked yet.',
 noFolder:'Please add at least one folder or drive first.',reveal:'Show in Folder',openFile:'Open File'}};
@@ -414,7 +474,7 @@ function applyLang(){document.getElementById('title').textContent=t('title');
 document.getElementById('addBtn').textContent=t('add');document.getElementById('minLabel').textContent=t('min');
 document.getElementById('keepLabel').textContent=t('keep');document.getElementById('scanBtn').textContent=t('scan');
 document.getElementById('cancelBtn').textContent=t('cancel');document.getElementById('autoBtn').textContent=t('auto');
-document.getElementById('moveBtn').textContent=t('move');document.getElementById('restoreBtn').textContent=t('restore');
+document.getElementById('moveBtn').textContent=t('move');document.getElementById('restoreBtn').textContent=t('restore');document.getElementById('verifyBtn').textContent=t('verify');
 document.getElementById('exportBtn').textContent=t('exp');
 document.getElementById('langBtn').textContent=lang==='zh'?'English':'中文';render();}
 function toggleLang(){lang=lang==='zh'?'en':'zh';applyLang();}
@@ -456,6 +516,12 @@ let statusTimer=null;
 function showStatus(msg){const el=document.getElementById('status');el.textContent=msg;
 clearTimeout(statusTimer);statusTimer=setTimeout(()=>{el.textContent=t('ready');},4000);}
 async function restore(){const r=await api('/api/restore');showStatus(r.msg||r.error||'');}
+async function verify(){const btn=document.getElementById('verifyBtn');btn.disabled=true;
+document.getElementById('status').textContent='正在核对隔离区与原盘，大文件需要时间… Verifying, please wait…';
+await api('/api/verify');
+const timer=setInterval(async()=>{const r=await (await fetch('/api/verify-status')).json();
+if(r.progress)document.getElementById('status').textContent=r.progress;
+if(!r.verifying){clearInterval(timer);btn.disabled=false;showStatus(r.msg||'');}},1000);}
 applyLang();
 </script></body></html>"""
 
@@ -501,6 +567,9 @@ applyLang();
             elif path == "/api/status":
                 self.send_json({"scanning": state["scanning"], "progress": state["progress"],
                                 "done_msg": state["done_msg"], "groups": groups_payload(state.get("rule", "shortest"))})
+            elif path == "/api/verify-status":
+                self.send_json({"verifying": state["verifying"], "progress": state["progress"],
+                                "msg": state["verify_msg"]})
             elif path == "/api/report.csv":
                 import io
                 buf = io.StringIO()
@@ -617,6 +686,33 @@ applyLang();
                     msg += f" 有 {len(move_errors)} 个文件没移成（已跳过，记录在移动日志里）。"
                 self.send_json({"msg": msg,
                                 "groups": groups_payload(state.get("rule", "shortest"))})
+            elif path == "/api/verify":
+                if state["verifying"]:
+                    self.send_json({"error": "正在核对中。/ Already verifying."})
+                    return
+                state["verifying"] = True
+                state["verify_msg"] = ""
+                def run_verify():
+                    try:
+                        total, matched, unmatched, dups = verify_quarantine(
+                            progress=lambda m: state.__setitem__("progress", m))
+                        if total == 0:
+                            state["verify_msg"] = "桌面上没有隔离区文件。/ No quarantine files on Desktop."
+                        elif not unmatched:
+                            state["verify_msg"] = (f"核对完成：隔离区 {total} 个文件，全部能在原盘/桌面找到一模一样的原件，"
+                                f"找不到原件 0 个，可以放心删隔离区。隔离区内部重复 {dups} 组。"
+                                f" / Verified: all {total} quarantine files have identical originals; safe to delete quarantine.")
+                        else:
+                            state["verify_msg"] = (f"核对完成：隔离区 {total} 个文件，{matched} 个有原件，"
+                                f"{len(unmatched)} 个找不到原件，先别删隔离区！找不到的例如：{unmatched[0]}"
+                                f" / {len(unmatched)} files have no original; do NOT delete quarantine yet.")
+                    except Exception as e:
+                        state["verify_msg"] = f"核对出错：{e} / Verify failed: {e}"
+                    finally:
+                        state["verifying"] = False
+                        state["progress"] = ""
+                threading.Thread(target=run_verify, daemon=True).start()
+                self.send_json({"msg": "started"})
             elif path == "/api/restore":
                 if state["last_log"] and os.path.isfile(state["last_log"]):
                     n = restore_from_log(state["last_log"])
