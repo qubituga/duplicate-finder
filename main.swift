@@ -1,7 +1,7 @@
 import Cocoa
 import WebKit
 
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     var window: NSWindow?
     var webView: WKWebView?
     var task: Process?
@@ -17,6 +17,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window?.title = "重复文件整理工具 / Duplicate Finder"
         window?.center()
         webView = WKWebView(frame: rect)
+        webView?.uiDelegate = self
         webView?.autoresizingMask = [.width, .height]
         window?.contentView = webView
         window?.makeKeyAndOrderFront(nil)
@@ -50,6 +51,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             window?.title = "启动失败 / Failed: \(error)"
         }
         task = p
+    }
+    // WKWebView 默认不处理 JS 的 alert/confirm，必须自己接，否则点按钮像没反应
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let a = NSAlert(); a.messageText = message
+        a.addButton(withTitle: "好 / OK")
+        a.beginSheetModal(for: window!) { _ in completionHandler() }
+    }
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let a = NSAlert(); a.messageText = message
+        a.addButton(withTitle: "确定 / OK")
+        a.addButton(withTitle: "取消 / Cancel")
+        a.beginSheetModal(for: window!) { resp in
+            completionHandler(resp == .alertFirstButtonReturn)
+        }
     }
     func applicationWillTerminate(_ notification: Notification) { task?.terminate() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
