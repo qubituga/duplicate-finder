@@ -364,6 +364,10 @@ button:disabled{opacity:.45;cursor:default}
 .group h3{margin:4px 0 8px;font-size:15px}
 label.file{display:block;padding:3px 0;word-break:break-all}
 .keep{color:#0a7d2c;font-weight:700}.dup{color:#b26a00}
+.file{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.file .path{flex:1;min-width:280px;word-break:break-all}
+.mini{font-size:13px;padding:3px 10px;border:1px solid #b9c4d6;border-radius:14px;background:#eef3fb;cursor:pointer;white-space:nowrap}
+.mini:hover{background:#dbe7fa}
 input[type=text]{width:520px;font-size:15px;padding:6px;border-radius:6px;border:1px solid #c7c7cc}
 select,input[type=number]{font-size:15px;padding:5px}
 .row{margin:10px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -398,13 +402,13 @@ scan:'开始扫描',cancel:'取消',auto:'自动勾选多余副本',move:'把勾
 exp:'导出报告',ready:'就绪。先添加文件夹或硬盘，再点开始扫描。扫描只读，不会动你的文件。',
 group:(i,s,n)=>`第 ${i} 组 · 每个 ${s} · 共 ${n} 份`,keepTag:'保留',dupTag:'副本',
 confirmMove:n=>`将把 ${n} 个文件移到桌面隔离区（不删除，可还原），确定吗？`,noSel:'还没有勾选任何文件。',
-noFolder:'请先添加至少一个文件夹或硬盘。'},
+noFolder:'请先添加至少一个文件夹或硬盘。',reveal:'打开位置',openFile:'打开文件'},
 en:{title:'Duplicate File Finder',add:'Add Folder / Drive',min:'Min file size (MB):',keep:'Keep rule:',
 scan:'Start Scan',cancel:'Cancel',auto:'Auto-select extra copies',move:'Move checked to quarantine',
 restore:'Undo last move',exp:'Export report',ready:'Ready. Add a folder or drive, then start the scan. Scanning is read-only.',
 group:(i,s,n)=>`Group ${i} · ${s} each · ${n} copies`,keepTag:'KEEP',dupTag:'copy',
 confirmMove:n=>`Move ${n} files to quarantine on Desktop (not deleted, can be restored)?`,noSel:'Nothing is checked yet.',
-noFolder:'Please add at least one folder or drive first.'}};
+noFolder:'Please add at least one folder or drive first.',reveal:'Show in Folder',openFile:'Open File'}};
 function t(k){return S[lang][k]}
 function applyLang(){document.getElementById('title').textContent=t('title');
 document.getElementById('addBtn').textContent=t('add');document.getElementById('minLabel').textContent=t('min');
@@ -427,11 +431,16 @@ if(r.scanning){setTimeout(poll,600);return;}
 document.getElementById('scanBtn').disabled=false;document.getElementById('cancelBtn').disabled=true;
 groups=r.groups||[];render();}
 async function cancel(){await api('/api/cancel');}
+async function revealFile(ep){await api('/api/reveal',{path:decodeURIComponent(ep)});}
+async function openFile(ep){await api('/api/open',{path:decodeURIComponent(ep)});}
 function render(){const el=document.getElementById('results');el.innerHTML='';
 groups.forEach((g,i)=>{const d=document.createElement('div');d.className='group';
 let h=`<h3>${t('group')(i+1,g.size_human,g.files.length)}</h3>`;
-g.files.forEach(f=>{h+=`<label class="file"><input type="checkbox" class="dupcheck" value="${encodeURIComponent(f.path)}" ${f.checked?'checked':''}>
-<span class="${f.keep?'keep':'dup'}">${f.keep?t('keepTag'):t('dupTag')}</span> ${f.path}</label>`;});
+g.files.forEach(f=>{const ep=encodeURIComponent(f.path);
+h+=`<div class="file"><input type="checkbox" class="dupcheck" value="${ep}" ${f.checked?'checked':''}>
+<span class="${f.keep?'keep':'dup'}">${f.keep?t('keepTag'):t('dupTag')}</span><span class="path">${f.path}</span>
+<button class="mini" onclick="revealFile('${ep}')">${t('reveal')}</button>
+<button class="mini" onclick="openFile('${ep}')">${t('openFile')}</button></div>`;});
 d.innerHTML=h;el.appendChild(d);});}
 function checkedPaths(){return [...document.querySelectorAll('.dupcheck:checked')].map(c=>decodeURIComponent(c.value));}
 async function autoSelect(){const r=await api('/api/autoselect',{rule:document.getElementById('rule').value});groups=r.groups||groups;render();}
@@ -517,6 +526,19 @@ applyLang();
                     self.send_json({"path": chosen})
                 except Exception as e:
                     self.send_json({"path": None, "error": repr(e)})
+            elif path in ("/api/reveal", "/api/open"):
+                target = body.get("path") or ""
+                try:
+                    if not os.path.exists(target):
+                        self.send_json({"ok": False, "error": "文件不存在 / Not found: " + target}); return
+                    if path == "/api/reveal":
+                        # 在访达里打开所在文件夹并选中该文件
+                        subprocess.Popen(["open", "-R", target])
+                    else:
+                        subprocess.Popen(["open", target])
+                    self.send_json({"ok": True})
+                except Exception as e:
+                    self.send_json({"ok": False, "error": repr(e)})
             elif path == "/api/scan":
                 if state["scanning"]:
                     self.send_json({"ok": False}); return

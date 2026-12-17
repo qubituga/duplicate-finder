@@ -19,10 +19,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         webView = WKWebView(frame: rect)
         webView?.autoresizingMask = [.width, .height]
         window?.contentView = webView
-        let label = NSTextField(labelWithString: "正在启动… Starting…")
-        label.font = NSFont.systemFont(ofSize: 18)
-        label.frame = NSRect(x: 40, y: 680, width: 600, height: 30)
-        webView?.addSubview(label)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
@@ -51,7 +47,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         do { try p.run() } catch {
-            label.stringValue = "启动失败 / Failed: \(error)"
+            window?.title = "启动失败 / Failed: \(error)"
         }
         task = p
     }
